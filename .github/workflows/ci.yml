@@ -16,7 +16,7 @@ jobs:
   rust:
     name: Rust
     # GitHub-hosted runners do not start for this organization.
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,7 +60,7 @@ jobs:
   # whether a deeply nested future compiles can depend on the profile.
   rust-minimum:
     name: Rust 1.97.1 (${{ matrix.name }})
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -103,7 +103,7 @@ jobs:
 
   node:
     name: Node
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,7 +125,7 @@ jobs:
 
   kotlin:
     name: Kotlin
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
       run:
