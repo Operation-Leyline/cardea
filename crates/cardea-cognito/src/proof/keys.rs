@@ -4,25 +4,29 @@
 //! is read as a rotation: it forces a refetch, no more often than
 //! [`UNKNOWN_KID_BACKOFF`], so tokens carrying made-up kids cannot turn
 //! verification into a load generator against the provider. A failed fetch is
-//! remembered, so an outage does not make every request fetch again. A set past
-//! its lifetime is never used, whether or not a new one can be had. The fetch
-//! is bounded in time and size.
+//! remembered, so an outage does not make every request fetch again. During
+//! an outage, a known key can be used for a bounded time after the set expires.
+//! The fetch is bounded in time and size.
 
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use jsonwebtoken::DecodingKey;
 use serde::Deserialize;
+use tokio::time::Instant;
 
 /// How long a fetched set is trusted before it is fetched again regardless.
 const TTL: Duration = Duration::from_secs(3600);
+/// A failed refresh cannot keep a retired key trusted indefinitely. The
+/// grace is measured from the successful fetch, even through repeated failures.
+const MAX_STALE_AGE: Duration = TTL.saturating_add(Duration::from_secs(15 * 60));
 /// How often an unknown `kid` may force a fetch ahead of the lifetime.
 const UNKNOWN_KID_BACKOFF: Duration = Duration::from_secs(60);
-/// How soon a failed fetch is tried again when there is no set to answer from.
+/// How soon a failed fetch is tried again when there is no fresh set.
 const FAILURE_BACKOFF: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(3);
 /// A real set is a few kilobytes; anything past this is not a key set.
@@ -124,6 +128,16 @@ struct State {
     failed: Option<Instant>,
 }
 
+impl State {
+    fn stale_key(&self, kid: &str, now: Instant) -> Option<DecodingKey> {
+        self.set
+            .as_ref()
+            .filter(|set| now.saturating_duration_since(set.fetched) < MAX_STALE_AGE)
+            .and_then(|set| set.keys.get(kid))
+            .cloned()
+    }
+}
+
 /// The cached key set published at one URL.
 pub(super) struct Keys {
     url: &'static str,
@@ -173,8 +187,18 @@ impl Keys {
                 Ok(key)
             }
             Err(error) => {
-                state.failed = Some((self.clock)());
-                Err(error)
+                let now = (self.clock)();
+                state.failed = Some(now);
+                let fallback = state.stale_key(kid, now);
+                drop(state);
+                if fallback.is_some() {
+                    tracing::warn!(
+                        url = self.url,
+                        cause = %crate::cause::cause(&error),
+                        "using a cached provider key after a failed refresh"
+                    );
+                }
+                fallback.map(Some).ok_or(error)
             }
         }
     }
@@ -196,7 +220,12 @@ impl Keys {
                 FAILURE_BACKOFF
             };
             if since(failed) < wait {
-                return Some(Err(KeyFetchError::RecentlyFailed));
+                return Some(
+                    state
+                        .stale_key(kid, now)
+                        .map(Some)
+                        .ok_or(KeyFetchError::RecentlyFailed),
+                );
             }
             // The wait is over: try again.
             return None;

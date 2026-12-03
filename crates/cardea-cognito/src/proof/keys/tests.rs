@@ -1,8 +1,11 @@
 //! The cache policy, over a scripted provider and a clock the test moves.
 
-use std::sync::{
-    Mutex as SyncMutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+use std::{
+    io,
+    sync::{
+        Mutex as SyncMutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 use tokio::sync::Notify;
@@ -98,10 +101,10 @@ async fn a_known_kid_is_refetched_after_the_lifetime() {
     assert_eq!(fetches(&fetcher), 2);
 }
 
-/// Serves one key, unless it is told to be down; a request may be held.
+/// Serves a selected key or fails the fetch. A request may be held.
 #[derive(Default)]
 struct Flaky {
-    down: AtomicBool,
+    kid: SyncMutex<Option<&'static str>>,
     hold: AtomicBool,
     held: Notify,
     release: Notify,
@@ -116,16 +119,19 @@ impl KeyFetcher for Flaky {
             self.held.notify_one();
             self.release.notified().await;
         }
-        if self.down.load(Ordering::SeqCst) {
-            return Err(KeyFetchError::TooLarge);
-        }
-        let key = serde_json::json!({"kid": "a", "kty": "RSA", "n": "AQAB", "e": "AQAB"});
+        let kid = self.kid.lock().unwrap().ok_or_else(|| {
+            KeyFetchError::Fetch(Box::new(io::Error::from(io::ErrorKind::ConnectionRefused)))
+        })?;
+        let key = serde_json::json!({"kid": kid, "kty": "RSA", "n": "AQAB", "e": "AQAB"});
         Ok(serde_json::json!({"keys": [key]}).to_string().into_bytes())
     }
 }
 
 fn flaky() -> (Arc<Flaky>, Arc<Keys>, Arc<SyncMutex<Instant>>) {
-    let fetcher = Arc::new(Flaky::default());
+    let fetcher = Arc::new(Flaky {
+        kid: SyncMutex::new(Some("a")),
+        ..Flaky::default()
+    });
     let now = Arc::new(SyncMutex::new(Instant::now()));
     let clock = Arc::clone(&now);
     let mut keys = Keys::new("https://issuer.test/jwks", fetcher.clone());
@@ -136,8 +142,8 @@ fn flaky() -> (Arc<Flaky>, Arc<Keys>, Arc<SyncMutex<Instant>>) {
 #[tokio::test]
 async fn an_outage_with_no_set_is_not_fetched_again_at_once() {
     let (fetcher, keys, now) = flaky();
-    fetcher.down.store(true, Ordering::SeqCst);
-    assert!(matches!(keys.key("a").await, Err(KeyFetchError::TooLarge)));
+    *fetcher.kid.lock().unwrap() = None;
+    assert!(matches!(keys.key("a").await, Err(KeyFetchError::Fetch(_))));
     for kid in ["a", "b"] {
         assert!(matches!(
             keys.key(kid).await,
@@ -146,26 +152,98 @@ async fn an_outage_with_no_set_is_not_fetched_again_at_once() {
     }
     assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 1);
 
-    fetcher.down.store(false, Ordering::SeqCst);
+    *fetcher.kid.lock().unwrap() = Some("a");
     advance(&now, FAILURE_BACKOFF);
     assert!(keys.key("a").await.unwrap().is_some());
+    assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
-async fn an_outage_keeps_the_backoff_and_the_current_set() {
+async fn a_failed_early_refresh_keeps_the_fresh_key_and_throttles_misses() {
     let (fetcher, keys, now) = flaky();
     assert!(keys.key("a").await.unwrap().is_some());
-    fetcher.down.store(true, Ordering::SeqCst);
+    *fetcher.kid.lock().unwrap() = None;
     advance(&now, UNKNOWN_KID_BACKOFF);
-    assert!(keys.key("made-up").await.is_err());
+    assert!(matches!(
+        keys.key("made-up").await,
+        Err(KeyFetchError::Fetch(_))
+    ));
     advance(&now, UNKNOWN_KID_BACKOFF - Duration::from_secs(1));
-    assert!(keys.key("another").await.is_err());
+    assert!(matches!(
+        keys.key("another").await,
+        Err(KeyFetchError::RecentlyFailed)
+    ));
     assert!(keys.key("a").await.unwrap().is_some());
     assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 2);
+}
 
-    // Past its lifetime the set is not used, reachable provider or not.
+#[tokio::test]
+async fn a_known_key_is_served_when_the_post_ttl_refresh_fails() {
+    let (fetcher, keys, now) = flaky();
+    assert!(keys.key("a").await.unwrap().is_some());
+    *fetcher.kid.lock().unwrap() = None;
     advance(&now, TTL);
-    assert!(keys.key("a").await.is_err());
+
+    assert!(keys.key("a").await.unwrap().is_some());
+    assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_failed_post_ttl_refresh_throttles_retries_for_all_kids() {
+    let (fetcher, keys, now) = flaky();
+    assert!(keys.key("a").await.unwrap().is_some());
+    *fetcher.kid.lock().unwrap() = None;
+    advance(&now, TTL);
+
+    assert!(matches!(
+        keys.key("missing").await,
+        Err(KeyFetchError::Fetch(_))
+    ));
+    assert!(keys.key("a").await.unwrap().is_some());
+    assert!(matches!(
+        keys.key("another").await,
+        Err(KeyFetchError::RecentlyFailed)
+    ));
+    assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_rotated_kid_is_served_once_an_issuer_recovers_after_backoff() {
+    let (fetcher, keys, now) = flaky();
+    assert!(keys.key("a").await.unwrap().is_some());
+    *fetcher.kid.lock().unwrap() = None;
+    advance(&now, TTL);
+    assert!(keys.key("a").await.unwrap().is_some());
+    *fetcher.kid.lock().unwrap() = Some("rotated");
+
+    advance(&now, FAILURE_BACKOFF);
+    assert!(keys.key("rotated").await.unwrap().is_some());
+    assert!(keys.key("a").await.unwrap().is_none());
+    assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 3);
+}
+
+/// The 15-minute grace ends even if failures have repeatedly held the key.
+#[tokio::test]
+async fn a_post_ttl_key_is_refused_once_its_stale_grace_ends() {
+    let (fetcher, keys, now) = flaky();
+    assert!(keys.key("a").await.unwrap().is_some());
+    *fetcher.kid.lock().unwrap() = None;
+    let grace = Duration::from_secs(15 * 60);
+    advance(&now, TTL);
+    assert!(keys.key("a").await.unwrap().is_some());
+    advance(&now, grace - Duration::from_secs(1));
+    assert!(keys.key("a").await.unwrap().is_some());
+
+    advance(&now, Duration::from_secs(1));
+    assert!(matches!(
+        keys.key("a").await,
+        Err(KeyFetchError::RecentlyFailed)
+    ));
+    assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 3);
+
+    advance(&now, FAILURE_BACKOFF);
+    assert!(matches!(keys.key("a").await, Err(KeyFetchError::Fetch(_))));
+    assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
