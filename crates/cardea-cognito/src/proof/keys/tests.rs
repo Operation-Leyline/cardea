@@ -101,7 +101,7 @@ async fn a_known_kid_is_refetched_after_the_lifetime() {
     assert_eq!(fetches(&fetcher), 2);
 }
 
-/// Serves a selected key or fails the fetch; a request may be held.
+/// Serves a selected key or fails the fetch. A request may be held.
 #[derive(Default)]
 struct Flaky {
     kid: SyncMutex<Option<&'static str>>,
@@ -177,7 +177,6 @@ async fn a_failed_early_refresh_keeps_the_fresh_key_and_throttles_misses() {
     assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 2);
 }
 
-/// Before the fallback, even a known key was refused when its refresh failed.
 #[tokio::test]
 async fn a_known_key_is_served_when_the_post_ttl_refresh_fails() {
     let (fetcher, keys, now) = flaky();
@@ -241,6 +240,10 @@ async fn a_post_ttl_key_is_refused_once_its_stale_grace_ends() {
         Err(KeyFetchError::RecentlyFailed)
     ));
     assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 3);
+
+    advance(&now, FAILURE_BACKOFF);
+    assert!(matches!(keys.key("a").await, Err(KeyFetchError::Fetch(_))));
+    assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
