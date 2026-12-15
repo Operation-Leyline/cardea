@@ -22,7 +22,47 @@ addresses or tokens yourself.
 
 ## Getting it
 
-It is not on a public repository yet. Publish it from a checkout:
+Releases are on GitHub Packages. Its Maven registry asks for a token even for
+public packages: use a classic personal access token with `read:packages`, or in
+GitHub Actions the job's `GITHUB_TOKEN` with `packages: read`. Keep the token
+out of the repository, for example in `~/.gradle/gradle.properties`:
+
+```properties
+gpr.user=your-github-login
+gpr.key=ghp_…
+```
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven {
+            url = uri("https://maven.pkg.github.com/Operation-Leyline/cardea")
+            credentials {
+                username = providers.gradleProperty("gpr.user")
+                    .orElse(providers.environmentVariable("GITHUB_ACTOR")).orNull
+                password = providers.gradleProperty("gpr.key")
+                    .orElse(providers.environmentVariable("GITHUB_TOKEN")).orNull
+            }
+            content { includeGroup("com.operationleyline.cardea") }
+        }
+    }
+}
+```
+
+In a workflow, pass the token to the Gradle step:
+`env: { GITHUB_TOKEN: "${{ github.token }}" }`.
+
+```kotlin
+// Android
+implementation("com.operationleyline.cardea:cardea-kotlin-android:0.1.0")
+// Desktop, or a plain Kotlin/JVM module
+implementation("com.operationleyline.cardea:cardea-kotlin-core:0.1.0")
+```
+
+### From a checkout
 
 ```bash
 cd kotlin
@@ -34,13 +74,6 @@ cd kotlin
 Add `-Pcardea.version=1.2.3` for a version other than `0.1.0-SNAPSHOT`.
 Building needs JDK 17 or newer and an Android SDK with platform 36
 (`ANDROID_HOME`, or `sdk.dir` in `kotlin/local.properties`).
-
-```kotlin
-// Android
-implementation("com.operationleyline.cardea:cardea-kotlin-android:0.1.0-SNAPSHOT")
-// Desktop, or a plain Kotlin/JVM module
-implementation("com.operationleyline.cardea:cardea-kotlin-core:0.1.0-SNAPSHOT")
-```
 
 ## Configuration
 
@@ -387,3 +420,21 @@ timeout 1200 ./gradlew build     # compile, Android lint, tests
 
 Tests use a local fake token endpoint and key set, and Robolectric for the
 Android screens. The Android Keystore itself exists only on a device.
+
+### Releasing
+
+Run the [Publish Kotlin](../.github/workflows/publish-kotlin.yml) workflow on
+`main` with the new version:
+
+```bash
+gh workflow run publish-kotlin.yml --ref main -f version=1.2.3
+```
+
+It builds and tests both modules, then publishes them to GitHub Packages. The
+version must be a plain `X.Y.Z` that neither artifact has yet: a published
+version never changes. If a run stops between the two artifacts, release the
+next version.
+
+`./gradlew publish` uploads there too when a release version is set together
+with `GITHUB_ACTOR` and `GITHUB_TOKEN`, or with the Gradle properties
+`cardea.githubActor` and `cardea.githubToken`. Leave releases to the workflow.

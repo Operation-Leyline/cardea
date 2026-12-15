@@ -3,6 +3,12 @@ plugins {
     alias(libs.plugins.kotlin.jvm) apply false
 }
 
+// Who publishes to GitHub Packages. Both are needed; without them `./gradlew publish` stays local.
+val githubActor = providers.gradleProperty("cardea.githubActor")
+    .orElse(providers.environmentVariable("GITHUB_ACTOR")).orNull
+val githubToken = providers.gradleProperty("cardea.githubToken")
+    .orElse(providers.environmentVariable("GITHUB_TOKEN")).orNull
+
 // Both artifacts share a group, a version and the same repositories to publish to.
 subprojects {
     group = providers.gradleProperty("cardea.group").get()
@@ -18,6 +24,19 @@ subprojects {
                         providers.gradleProperty("cardea.publishDir").orNull
                             ?: rootProject.layout.buildDirectory.dir("repo").get().asFile,
                     )
+                }
+                // Releases only: consumers pin versions that never change.
+                if (!githubActor.isNullOrBlank() && !githubToken.isNullOrBlank() &&
+                    !version.toString().endsWith("-SNAPSHOT")
+                ) {
+                    maven {
+                        name = "GitHubPackages"
+                        url = uri("https://maven.pkg.github.com/Operation-Leyline/cardea")
+                        credentials {
+                            username = githubActor
+                            password = githubToken
+                        }
+                    }
                 }
             }
             publications.withType<MavenPublication>().configureEach {
