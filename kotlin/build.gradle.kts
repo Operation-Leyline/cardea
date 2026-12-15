@@ -3,7 +3,10 @@ plugins {
     alias(libs.plugins.kotlin.jvm) apply false
 }
 
-// Who publishes to GitHub Packages. Both are needed; without them `./gradlew publish` stays local.
+// GitHub Packages takes part only in a build that names its task, such as
+// `publishAllPublicationsToGitHubPackagesRepository`. Plain `publish` stays local, even where
+// GITHUB_TOKEN is set for reading packages.
+val namesGitHubPackages = gradle.startParameter.taskNames.any { "GitHubPackages" in it }
 val githubActor = providers.gradleProperty("cardea.githubActor")
     .orElse(providers.environmentVariable("GITHUB_ACTOR")).orNull
 val githubToken = providers.gradleProperty("cardea.githubToken")
@@ -26,8 +29,8 @@ subprojects {
                     )
                 }
                 // Releases only: consumers pin versions that never change.
-                if (!githubActor.isNullOrBlank() && !githubToken.isNullOrBlank() &&
-                    !version.toString().endsWith("-SNAPSHOT")
+                if (namesGitHubPackages && !githubActor.isNullOrBlank() &&
+                    !githubToken.isNullOrBlank() && !version.toString().endsWith("-SNAPSHOT")
                 ) {
                     maven {
                         name = "GitHubPackages"

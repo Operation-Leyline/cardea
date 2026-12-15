@@ -435,6 +435,7 @@ version must be a plain `X.Y.Z` that neither artifact has yet: a published
 version never changes. If a run stops between the two artifacts, release the
 next version.
 
-`./gradlew publish` uploads there too when a release version is set together
-with `GITHUB_ACTOR` and `GITHUB_TOKEN`, or with the Gradle properties
-`cardea.githubActor` and `cardea.githubToken`. Leave releases to the workflow.
+The workflow's Gradle task is `publishAllPublicationsToGitHubPackagesRepository`.
+It exists only with a release version and credentials: `GITHUB_ACTOR` and
+`GITHUB_TOKEN`, or the Gradle properties `cardea.githubActor` and
+`cardea.githubToken`. `./gradlew publish` never uploads there.
